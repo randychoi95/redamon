@@ -1,0 +1,67 @@
+# RedAmon x Mythic C2 integration overlay.
+#
+# Brings up the Mythic-MCP bridge and flips the agent's C2 integration on, so
+# the RedAmon agent can drive an external Mythic C2 as a post-exploitation-only
+# MCP server. Use it ON TOP OF the base stack:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.c2.yml up -d
+#
+# Requires, in the stack .env (see integrations/c2_mythic/env.c2.example):
+#   MYTHIC_URL, MYTHIC_API_TOKEN   (how the bridge reaches YOUR Mythic server)
+#   REDAMON_C2_ENABLED=1           (turns the agent-side integration on)
+#
+# Scope reminder: a C2 acts on already-compromised hosts. Point this only at an
+# isolated lab (dedicated VPC / internal VMs / your own IP), within authorization.
+
+services:
+  mythic-mcp:
+    build:
+      context: ./integrations/c2_mythic
+      dockerfile: Dockerfile
+    image: redamon-mythic-mcp:latest
+    container_name: redamon-mythic-mcp
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # How the bridge authenticates to Mythic (its own GraphQL/REST API).
+      MYTHIC_URL: ${MYTHIC_URL:?set MYTHIC_URL to your Mythic server, e.g. https://mythic.lab.internal:7443}
+      MYTHIC_API_TOKEN: ${MYTHIC_API_TOKEN:-}
+      MYTHIC_USERNAME: ${MYTHIC_USERNAME:-}
+      MYTHIC_PASSWORD: ${MYTHIC_PASSWORD:-}
+      MYTHIC_SSL: ${MYTHIC_SSL:-true}
+      MYTHIC_SKIP_TLS_VERIFY: ${MYTHIC_SKIP_TLS_VERIFY:-false}
+      # Transport the agent connects to (defaults baked into the image).
+      MCP_TRANSPORT: http
+      MCP_HTTP_PORT: "3333"
+    # No host port is published by default: only the agent needs it, over the
+    # internal network. Uncomment to probe it from the host while debugging.
+    # ports:
+    #   - "127.0.0.1:3333:3333"
+    networks:
+      - redamon
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3333/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # Flip the agent-side integration on and point it at the bridge. These merge
+  # into the base `agent` service's environment; everything else is unchanged.
+  agent:
+    depends_on:
+      mythic-mcp:
+        condition: service_healthy
+    environment:
+      REDAMON_C2_ENABLED: ${REDAMON_C2_ENABLED:-1}
+      REDAMON_C2_PROVIDER: ${REDAMON_C2_PROVIDER:-mythic}
+      MYTHIC_MCP_URL: ${MYTHIC_MCP_URL:-http://mythic-mcp:3333/mcp}
+      REDAMON_C2_TRANSPORT: ${REDAMON_C2_TRANSPORT:-streamable_http}
+      REDAMON_C2_PHASES: ${REDAMON_C2_PHASES:-post_exploitation}
+      # Optional bearer, only if a reverse proxy fronts the bridge with auth.
+      MYTHIC_MCP_TOKEN: ${MYTHIC_MCP_TOKEN:-}
+
+# The `redamon` network (redamon-network) is defined by docker-compose.yml; this
+# overlay is always merged on top of it, so it is not redeclared here.

@@ -382,6 +382,15 @@ class AgentOrchestrator:
         import mcp_registry
 
         user_servers, parse_errors = mcp_registry.parse_user_servers(user_servers_raw)
+
+        # C2 integration: append the external C2 (Mythic) MCP server when enabled
+        # (REDAMON_C2_ENABLED). It is a fully-formed MCPServer, gated to
+        # post_exploitation and dialed as an external (non-system) server, so it
+        # rides the same manifest path as user servers without touching their
+        # parsing/validation. Off by default -> empty list -> no behaviour change.
+        from c2_integration import build_c2_servers
+        user_servers = [*user_servers, *build_c2_servers()]
+
         server_configs, env_warnings = mcp_registry.to_mcp_servers_dict(user_servers)
         mcp_registry.set_current(user_servers, errors=parse_errors, warnings=env_warnings)
 
